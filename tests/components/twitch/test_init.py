@@ -1,23 +1,31 @@
 """Tests for Twitch."""
 
+from datetime import timedelta
 import http
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 from syrupy.assertion import SnapshotAssertion
 from twitchAPI.object.api import TwitchUser
+from twitchAPI.type import (
+    InvalidTokenException,
+    MissingScopeException,
+    UnauthorizedException,
+)
 
 from homeassistant.components.twitch.const import DOMAIN, OAUTH2_TOKEN
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import OAuth2TokenRequestConnectionError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.config_entry_oauth2_flow import (
     ImplementationUnavailableError,
 )
+from homeassistant.util import dt as dt_util
 
 from . import get_generator, setup_integration
 
@@ -158,6 +166,69 @@ async def test_logged_in_user_not_found(
 
     assert config_entry.state is ConfigEntryState.SETUP_RETRY
     assert config_entry.error_reason_translation_key == "user_not_found"
+
+
+@pytest.mark.parametrize("exception", [InvalidTokenException, MissingScopeException])
+async def test_token_rejected_at_setup(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    twitch_mock: AsyncMock,
+    exception: type[Exception],
+) -> None:
+    """Test reauth starts when Twitch rejects the token at setup."""
+    twitch_mock.return_value.set_user_authentication.side_effect = exception
+    config_entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.error_reason_translation_key == "authorization_failed"
+    assert list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+
+
+async def test_token_rejected_getting_users(
+    hass: HomeAssistant, config_entry: MockConfigEntry, twitch_mock: AsyncMock
+) -> None:
+    """Test reauth starts when Twitch rejects the token while getting the users."""
+    twitch_mock.return_value.get_users = MagicMock(side_effect=UnauthorizedException)
+    config_entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.error_reason_translation_key == "authorization_failed"
+    assert list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+
+
+@pytest.mark.parametrize(
+    ("method", "exception"),
+    [
+        ("get_followed_streams", UnauthorizedException),
+        ("get_followed_streams", MissingScopeException),
+        ("check_user_subscription", UnauthorizedException),
+    ],
+)
+async def test_token_rejected_on_update(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    twitch_mock: AsyncMock,
+    method: str,
+    exception: type[Exception],
+) -> None:
+    """Test reauth starts when Twitch rejects the token on a later update."""
+    await setup_integration(hass, config_entry)
+    assert not list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+
+    getattr(twitch_mock.return_value, method).side_effect = exception
+    # freezegun's datetime class breaks twitchAPI's date parsing, so move time
+    # forward without freezing it.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5))
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.channel123").state == STATE_UNAVAILABLE
+    assert list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
 
 
 async def test_device_per_channel(

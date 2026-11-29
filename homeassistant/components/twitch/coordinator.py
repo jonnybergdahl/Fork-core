@@ -7,10 +7,15 @@ from typing import override
 from twitchAPI.helper import first
 from twitchAPI.object.api import FollowedChannel, Stream, TwitchUser, UserSubscription
 from twitchAPI.twitch import Twitch
-from twitchAPI.type import TwitchAPIException, TwitchResourceNotFound
+from twitchAPI.type import (
+    TwitchAPIException,
+    TwitchAuthorizationException,
+    TwitchResourceNotFound,
+)
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -22,6 +27,14 @@ type TwitchConfigEntry = ConfigEntry[TwitchCoordinator]
 def chunk_list(lst: list, chunk_size: int) -> list[list]:
     """Split a list into chunks of chunk_size."""
     return [lst[i : i + chunk_size] for i in range(0, len(lst), chunk_size)]
+
+
+def authorization_failed() -> ConfigEntryAuthFailed:
+    """Return the error that makes Home Assistant ask the user to reauthorize."""
+    return ConfigEntryAuthFailed(
+        translation_domain=DOMAIN,
+        translation_key="authorization_failed",
+    )
 
 
 @dataclass
@@ -79,6 +92,13 @@ class TwitchCoordinator(DataUpdateCoordinator[TwitchData]):
 
     @override
     async def _async_setup(self) -> None:
+        try:
+            await self._async_get_users()
+        except TwitchAuthorizationException as err:
+            raise authorization_failed() from err
+
+    async def _async_get_users(self) -> None:
+        """Get the owner and the followed channels to track."""
         channels = self.config_entry.options[CONF_CHANNELS]
         if not (user := await first(self.twitch.get_users())):
             raise UpdateFailed(
@@ -100,6 +120,13 @@ class TwitchCoordinator(DataUpdateCoordinator[TwitchData]):
 
     @override
     async def _async_update_data(self) -> TwitchData:
+        try:
+            return await self._async_get_data()
+        except TwitchAuthorizationException as err:
+            raise authorization_failed() from err
+
+    async def _async_get_data(self) -> TwitchData:
+        """Get the data for the owner and the followed channels."""
         await self.session.async_ensure_token_valid()
         await self.twitch.set_user_authentication(
             self.session.token["access_token"],
@@ -150,6 +177,8 @@ class TwitchCoordinator(DataUpdateCoordinator[TwitchData]):
             )
         except TwitchResourceNotFound:
             LOGGER.debug("User is not subscribed to %s", channel.display_name)
+        except TwitchAuthorizationException:
+            raise
         except TwitchAPIException as exc:
             LOGGER.error("Error response on check_user_subscription: %s", exc)
 

@@ -3,6 +3,7 @@
 from typing import cast
 
 from twitchAPI.twitch import Twitch
+from twitchAPI.type import InvalidTokenException, MissingScopeException
 
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_TOKEN
 from homeassistant.core import HomeAssistant
@@ -13,7 +14,7 @@ from homeassistant.helpers.config_entry_oauth2_flow import (
 )
 
 from .const import OAUTH_SCOPES, PLATFORMS
-from .coordinator import TwitchConfigEntry, TwitchCoordinator
+from .coordinator import TwitchConfigEntry, TwitchCoordinator, authorization_failed
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TwitchConfigEntry) -> None:
@@ -31,7 +32,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: TwitchConfigEntry) -> No
         authenticate_app=False,
     )
     client.auto_refresh_auth = False
-    await client.set_user_authentication(access_token, scope=OAUTH_SCOPES)
+    try:
+        await client.set_user_authentication(access_token, scope=OAUTH_SCOPES)
+    except (InvalidTokenException, MissingScopeException) as err:
+        raise authorization_failed() from err
 
     coordinator = TwitchCoordinator(hass, client, session, entry)
     await coordinator.async_config_entry_first_refresh()

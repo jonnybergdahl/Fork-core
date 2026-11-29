@@ -58,6 +58,9 @@
     }
   },
   "exceptions": {
+    "authorization_failed": {
+      "message": "Twitch rejected the authorization. Reauthenticate the integration."
+    },
     "user_not_found": {
       "message": "The logged-in Twitch user could not be found"
     }
